@@ -9,6 +9,7 @@ from analysis import (
     tokenize,
     word_frequency,
 )
+from crawler import clean_html, fetch_web_text
 
 
 class TestAnalysis(unittest.TestCase):
@@ -40,6 +41,18 @@ class TestAnalysis(unittest.TestCase):
         self.assertEqual(pos["label"], "积极")
         self.assertEqual(neg["label"], "消极")
         self.assertGreater(pos["score"], neg["score"])
+
+    def test_clean_html(self):
+        raw = "<html><script>alert(1)</script><body><article><h1>标题</h1><p>正文内容。</p></article><nav>导航</nav></body></html>"
+        cleaned = clean_html(raw)
+        self.assertIn("标题", cleaned)
+        self.assertIn("正文内容", cleaned)
+        self.assertNotIn("alert", cleaned)
+        self.assertNotIn("导航", cleaned)
+
+    def test_fetch_web_text_invalid_url(self):
+        with self.assertRaises(ValueError):
+            fetch_web_text("ftp://example.com/a")
 
 
 if __name__ == "__main__":

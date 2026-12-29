@@ -9,9 +9,11 @@ from __future__ import annotations
 import io
 import json
 import os
+from pathlib import Path
 from typing import Dict, List, Tuple
 
 import pandas as pd
+import requests
 import streamlit as st
 
 from analysis import (
@@ -22,6 +24,7 @@ from analysis import (
     tokenize,
     word_frequency,
 )
+from crawler import fetch_web_text
 from sample_texts import SAMPLES
 
 st.set_page_config(
@@ -67,6 +70,30 @@ def _find_cjk_font() -> str | None:
     return None
 
 
+def _echarts_html(option: dict, height: int = 400) -> str:
+    """将 ECharts 配置渲染为内嵌 HTML 组件（本地打包 JS，云端无需外部 CDN）。"""
+    js_path = Path(__file__).resolve().parent / "assets" / "echarts.min.js"
+    js_code = js_path.read_text(encoding="utf-8") if js_path.exists() else ""
+    opt_json = json.dumps(option, ensure_ascii=False)
+    return f"""
+    <div id="echart_{abs(hash(opt_json))}" style="width:100%;height:{height}px;"></div>
+    <script>{js_code}</script>
+    <script>
+      (function () {{
+        var el = document.getElementById('echart_{abs(hash(opt_json))}');
+        var chart = echarts.init(el);
+        chart.setOption({opt_json});
+        window.addEventListener('resize', function () {{ chart.resize(); }});
+      }})();
+    </script>
+    """
+
+
+@st.cache_data(show_spinner="正在抓取并清洗网页正文……", ttl=600)
+def _fetch_url_cached(url: str) -> str:
+    return fetch_web_text(url)
+
+
 def read_uploaded_file(uploaded) -> str:
     """读取 txt / md / csv 文件并提取文本内容。"""
     name = uploaded.name.lower()
@@ -93,9 +120,9 @@ def read_uploaded_file(uploaded) -> str:
 
 with st.sidebar:
     st.header("输入与设置")
-    st.caption("粘贴文本、上传文件或选用示例")
+    st.caption("粘贴文本、抓取网页、上传文件或选用示例")
 
-    source = st.radio("文本来源", ["手动输入", "示例文本", "上传文件"], horizontal=False)
+    source = st.radio("文本来源", ["手动输入", "示例文本", "上传文件", "网页抓取"], horizontal=False)
 
     text = ""
     if source == "示例文本":
@@ -107,6 +134,14 @@ with st.sidebar:
             text = read_uploaded_file(uploaded)
             if not text:
                 st.error("文件解码失败，请尝试 UTF-8 编码的文本文件。")
+    elif source == "网页抓取":
+        url_input = st.text_input("公开网页 URL", placeholder="https://example.com/article")
+        if url_input.strip():
+            try:
+                text = _fetch_url_cached(url_input.strip())
+                st.caption(f"已抓取并清洗正文 {len(text)} 字符")
+            except (ValueError, requests.RequestException) as exc:
+                st.error(f"抓取失败：{exc}")
     else:
         text = st.text_area(
             "待分析文本",
@@ -177,8 +212,22 @@ with tab_words:
         freq_df = pd.DataFrame(freq, columns=["词语", "频次"])
         left, right = st.columns([3, 2])
         with left:
-            st.subheader(f"Top {len(freq)} 高频词")
-            st.bar_chart(freq_df.set_index("词语"), height=420)
+            st.subheader(f"Top {len(freq)} 高频词（ECharts 交互图表）")
+            words = [w for w, _ in reversed(freq)]
+            counts = [c for _, c in reversed(freq)]
+            echarts_option = {
+                "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
+                "grid": {"left": 90, "right": 30, "top": 20, "bottom": 30},
+                "xAxis": {"type": "value", "name": "频次"},
+                "yAxis": {"type": "category", "data": words},
+                "series": [{
+                    "type": "bar",
+                    "data": counts,
+                    "itemStyle": {"color": "#1f2937", "borderRadius": [0, 4, 4, 0]},
+                    "label": {"show": True, "position": "right"},
+                }],
+            }
+            st.components.v1.html(_echarts_html(echarts_option, 420), height=430)
         with right:
             st.subheader("词频明细")
             st.dataframe(freq_df, use_container_width=True, hide_index=True, height=420)
@@ -218,6 +267,19 @@ with tab_sentiment:
 
     st.progress((score + 1) / 2, text=f"消极 ← 中性 → 积极（当前：{label}）")
     st.caption("分值范围 -1.0 ~ +1.0，基于情感词典、程度副词与否定词规则计算。")
+    gauge_option = {
+        "series": [{
+            "type": "gauge",
+            "min": -1, "max": 1, "startAngle": 200, "endAngle": -20,
+            "progress": {"show": True, "width": 18, "itemStyle": {"color": "#1f2937"}},
+            "axisLine": {"lineStyle": {"width": 18, "color": [[1, "#e5e7eb"]]}},
+            "axisTick": {"show": False}, "splitLine": {"show": False}, "axisLabel": {"show": False},
+            "pointer": {"itemStyle": {"color": "#1f2937"}},
+            "detail": {"valueAnimation": True, "formatter": "{value}", "fontSize": 28},
+            "data": [{"value": score, "name": label}],
+        }],
+    }
+    st.components.v1.html(_echarts_html(gauge_option, 280), height=290)
 
     col_pos, col_neg = st.columns(2)
     with col_pos:
